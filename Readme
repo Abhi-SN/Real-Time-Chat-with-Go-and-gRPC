@@ -1,0 +1,201 @@
+gRPC Real-Time Chat Application
+This project is a simple, real-time, command-line chat application built with Go and gRPC. 
+
+The application consists of a central server that manages the chat room and multiple clients that can connect to send and receive messages in real-time.
+
+Directory Structure
+The project is organized into separate modules for the service definition (chat), the server, and the client.
+
+grpc-chat/
+│
+├── 📂 chat/
+│   └── chat.proto
+│   └── go.mod
+│
+├── 📂 client/
+│   ├── go.mod
+│   └── main.go
+│
+├── 📂 server/
+│   ├── go.mod
+│   ├── main.go
+│   └── Dockerfile
+│---go.work
+└── 📜 docker-compose.yml
+
+Application Flow
+The application uses a bi-directional gRPC stream to enable real-time communication.
+
+A Client establishes a persistent gRPC stream to the Server.
+
+The Server holds this stream open and adds the client to a pool of active connections.
+
+When a Client sends a message, the server receives it through the stream.
+
+The Server then broadcasts this message to all other active clients by sending it down their respective streams.
+
+This process happens concurrently, allowing any number of clients to send and receive messages simultaneously.
+
++----------+                             +----------------+
+| Client A | <--Bi-Directional Stream--> |                |
++----------+                             |                |
+                                         |  gRPC Server   |
++----------+                             | (Manages Pool) |
+| Client B | <--Bi-Directional Stream -->|                |
++----------+                             |                |
+                                         +----------------+
+
+Setup and Installation
+Follow these steps to set up the project on your local machine.
+
+Prerequisites
+Go: Version 1.22 or later.
+
+Docker & Docker Compose: For running the server.
+
+Protocol Buffer Compiler (protoc): Required to generate Go code from the .proto file locally. Follow the official installation guide.
+
+Go gRPC Plugins:
+
+go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.28
+go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.2
+
+1. Generate gRPC Code
+Before you can run the Go programs locally, you must generate the necessary code from the chat.proto file.
+
+For the Server: From the project root (grpc-chat) directory, run:
+
+protoc --proto_path=chat --go_out=server --go_opt=paths=source_relative --go-grpc_out=server --go-grpc_opt=paths=source_relative chat/chat.proto
+
+For the Client: From the project root (grpc-chat) directory, run:
+
+protoc --proto_path=chat --go_out=client --go_opt=paths=source_relative --go-grpc_out=client --go-grpc_opt=paths=source_relative chat/chat.proto
+
+2. Install Go Dependencies
+Run go mod tidy in both the server and client directories to download the required packages.
+
+In the server directory:
+
+cd server
+go mod tidy
+cd ..
+
+In the client directory:
+
+cd client
+go mod tidy
+cd ..
+
+Running the Application
+You will need three separate terminal windows.
+
+Step 1: Start the Server
+In your first terminal, from the root grpc-chat directory, use Docker Compose to build and run the server.
+
+docker-compose up --build
+
+The server will start and log gRPC server listening at :50051.
+
+Step 2: Start the First Client (e.g., "Abhi")
+In your second terminal, navigate to the client directory and run the application with a username.
+
+cd client
+go run main.go Abhi
+
+You will see a > prompt, indicating you are ready to chat.
+
+Step 3: Start the Second Client (e.g., "REX")
+In your third terminal, navigate to the client directory and run the application with a different username.
+
+cd client
+go run main.go REX
+
+You will also see a > prompt.
+
+Step 4: Chat!
+Type a message in Abhi terminal and press Enter. The message will instantly appear in REX s terminal, and vice-versa.
+
+
+
+GRPC 
+**how gRPC is working** in this chat application (client and server), focusing on the mechanics and flow of gRPC communication:
+
+## 1. **gRPC Basics**
+
+- gRPC is a high-performance RPC (Remote Procedure Call) framework that uses Protocol Buffers for message serialization.
+- In this chat app, gRPC provides a powerful way to open a persistent, duplex (two-way) communication channel between the client and server, allowing them to send messages in real time.
+- Both server and client use Go code generated from a `.proto` file describing the service and its message types.
+
+## 2. **The gRPC Service (ChatService)**
+
+- The `.proto` file defines a `ChatService` with a method (e.g., `Chat`) using streaming on both sides.
+- The generated interface enables:
+  - Server to implement handling multiple clients through streams.
+  - Client to send and receive messages simultaneously over the same stream.
+
+## 3. **Client-Server Streaming Flow**
+
+### **A. Server Side (Your `server` struct)**
+- Implements the `Chat` method: `func (s *server) Chat(stream pb.ChatService_ChatServer) error`.
+- Each time a client connects, gRPC starts a new `Chat` stream handler for that client.
+- The server:
+  - Stores each client’s stream in a `streams` map, along with a channel to send messages to that client.
+  - Listens (in a goroutine) for incoming messages from the client via `stream.Recv()`.
+  - When receiving a message, broadcasts it via all other clients by looping through the `streams` map and sending to their message channels.
+  - Continuously waits for new messages to send *to this client* using `stream.Send(msg)` from its dedicated channel.
+  - Handles client disconnects and cleans up resources.
+
+### **B. Client Side**
+- Connects to the gRPC server and starts a streaming RPC with `client.Chat(context.Background())`.
+- The connection provides a stream for two-way messaging.
+- Two main loops:
+  - **One goroutine listens for messages from the server** using `stream.Recv()`. When new messages arrive (usually from other users), it prints them.
+  - **The main loop reads user input** and sends messages to the server via `stream.Send(...)`.
+- Messages from the user are immediately sent to the server, which then broadcasts them to all clients (including potentially the sender).
+
+## 4. **How Real-Time Messaging Happens**
+
+- All clients are like radio receivers and transmitters, always listening and ready to transmit.
+- Whenever one client sends a message to the server, the server broadcasts it to all others using their dedicated gRPC streams.
+- The gRPC streaming connection remains open, so both sides can constantly send and receive without needing to reconnect or await a response.
+
+## 5. **gRPC Features Used Here**
+
+- **Bidirectional Streaming:** Both client and server can send messages independently at any time over the same connection.
+- **Persistent Connection:** No need to open/close a connection for each message. A single stream handles the conversation as long as the client is online.
+- **Efficient Serialization:** Messages use Protocol Buffers, which are compact and fast to encode/decode.
+
+## 6. **Typical Chat Flow**
+
+1. Client connects to server and starts a streaming RPC.
+2. User types a chat message.
+3. Client sends message to server over stream.
+4. Server receives message and broadcasts it to all clients using their streams.
+5. All clients goroutines receive the message and display it (except for the original sender, to avoid duplicate display).
+6. When a client disconnects, server cleans up that clients resources.
+
+## 7. **Summary Table**
+
+| Step                | Client                                  | Server                                  |
+|---------------------|-----------------------------------------|-----------------------------------------|
+| Connect             | Opens Chat stream to server             | Accepts new stream, tracks it           |
+| Send                | `stream.Send()` sends message           | Receives via `stream.Recv()`            |
+| Receive             | `stream.Recv()` listens for broadcasts  | Sends via `stream.Send()`               |
+| Broadcast           | N/A (handled by server)                 | Loops all streams, sends message        |
+| Disconnect          | Closes stream, cleans up                | Cleans up stream and channel            |
+
+**In essence:**  
+gRPC in your app establishes a live, two-way pipe between each client and the server. All messaging flows through this pipe, with the server acting as a switchboard to relay (broadcast) messages to all connected users, enabling real-time chat with minimal effort.
+
+
+[Abhi]                             [SERVER]                        [REX]
+   |                                   |                             |
+   |---stream.Send(ChatMessage)------->|                             |
+   |                                   |                             |
+   |                      receives ChatMessage from Abhi            |
+   |                                   |                             |
+   |<--stream.Send(ChatMessage)--------|---->stream.Send(ChatMessage)| 
+   |        (broadcast to Abhi)       |       (broadcast to REX)    |
+   |                                   |                             |
+   |(ignored, since Abhi is sender)   |                             | 
+   |                                   |                      prints "Abhi: Hello, REX!"
